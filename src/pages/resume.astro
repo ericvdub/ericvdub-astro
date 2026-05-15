@@ -169,6 +169,7 @@ const experienceColors: Record<ColorKey, { gradient: string; badge: string; icon
               </svg>
             </button>
           </form>
+          <div id="chat-turnstile" class="flex justify-center mt-2"></div>
           <p class="mt-2 text-center text-xs text-text-secondary/40">
             Responses are AI-generated based on Eric's real background.
             <a href="mailto:e@ericvdub.com" class="text-accent/60 hover:text-accent transition-colors">Contact Eric directly →</a>
@@ -341,6 +342,8 @@ const experienceColors: Record<ColorKey, { gradient: string; badge: string; icon
       </div>
     </div>
   </section>
+<!-- Cloudflare Turnstile loaded with explicit render so we control timing -->
+<script is:inline src="https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit" async defer></script>
 </SimpleLayout>
 
 <script>
@@ -387,6 +390,34 @@ const experienceColors: Record<ColorKey, { gradient: string; badge: string; icon
 
   let history: Message[] = [];
   let busy = false;
+
+  // Turnstile state
+  type TurnstileAPI = { render: (el: string, opts: Record<string, unknown>) => string; execute: (id: string) => void };
+  let tsWidgetId: string | null = null;
+  let tsToken: string | null = null;
+  let sessionVerified = false;
+  let pendingMsg: string | null = null;
+
+  function initTurnstile() {
+    const ts = (window as unknown as { turnstile?: TurnstileAPI }).turnstile;
+    if (!ts || tsWidgetId) return;
+    tsWidgetId = ts.render("#chat-turnstile", {
+      // Replace "1x00000000000000000000AA" with your real site key from dash.cloudflare.com → Turnstile
+      sitekey: "1x00000000000000000000AA",
+      theme: "dark",
+      appearance: "interaction-only",
+      execution: "execute",
+      callback: (token: string) => {
+        tsToken = token;
+        if (pendingMsg) { const m = pendingMsg; pendingMsg = null; sendMessage(m); }
+      },
+      "expired-callback": () => { tsToken = null; },
+    });
+  }
+
+  const tsInit = setInterval(() => {
+    if ((window as unknown as { turnstile?: unknown }).turnstile) { clearInterval(tsInit); initTurnstile(); }
+  }, 100);
 
   // Auto-resize textarea
   chatInput.addEventListener("input", () => {
@@ -481,6 +512,15 @@ const experienceColors: Record<ColorKey, { gradient: string; badge: string; icon
 
   async function sendMessage(text: string) {
     if (busy || !text.trim()) return;
+
+    // First submit: trigger Turnstile verification before sending
+    if (!sessionVerified && !tsToken) {
+      pendingMsg = text;
+      const ts = (window as unknown as { turnstile?: TurnstileAPI }).turnstile;
+      if (ts && tsWidgetId) ts.execute(tsWidgetId);
+      return;
+    }
+
     busy = true;
     sendBtn.disabled = true;
     chatInput.value = "";
@@ -492,11 +532,22 @@ const experienceColors: Record<ColorKey, { gradient: string; badge: string; icon
     appendBubble("user", escapeHtml(text));
     const typingId = showTyping();
 
+    const payload: { message: string; history: Message[]; turnstileToken?: string } = {
+      message: text,
+      history: history.slice(-10),
+    };
+
+    // Include Turnstile token on first message only
+    if (!sessionVerified && tsToken) {
+      payload.turnstileToken = tsToken;
+      tsToken = null;
+    }
+
     try {
       const res = await fetch("/api/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ message: text, history: history.slice(-10) }),
+        body: JSON.stringify(payload),
       });
 
       const data = (await res.json()) as { response?: string; error?: string };
@@ -510,6 +561,7 @@ const experienceColors: Record<ColorKey, { gradient: string; badge: string; icon
         appendBubble("assistant", renderMarkdown(reply));
         history.push({ role: "user", content: text });
         history.push({ role: "assistant", content: reply });
+        sessionVerified = true;
       }
     } catch {
       document.getElementById(typingId)?.remove();
