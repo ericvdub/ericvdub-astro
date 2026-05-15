@@ -11,7 +11,6 @@ const ALLOWED_ORIGINS = [
 function getAllowedOrigin(origin: string | null): string | null {
   if (!origin) return null;
   if (origin.startsWith("http://localhost:") || origin.startsWith("http://127.0.0.1:")) return origin;
-  if (origin.endsWith(".pages.dev")) return origin;
   return ALLOWED_ORIGINS.includes(origin) ? origin : null;
 }
 
